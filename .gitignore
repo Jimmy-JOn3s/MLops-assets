@@ -1,0 +1,15 @@
+assets/
+MLOps Presentation.mov
+*.xlsx
+*.docx
+*.pdf
+
+.DS_Store
+__pycache__/
+*.py[cod]
+*.zip
+
+.terraform/
+*.tfstate
+*.tfstate.*
+tfplan

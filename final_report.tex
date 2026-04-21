@@ -1,0 +1,521 @@
+\documentclass[12pt,a4paper]{report}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{setspace}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{enumitem}
+
+\onehalfspacing
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue,
+    urlcolor=blue
+}
+
+\lstset{
+    basicstyle=\ttfamily\small,
+    breaklines=true,
+    frame=single,
+    backgroundcolor=\color{gray!8}
+}
+
+\title{
+    \textbf{Real-Time Log Anomaly Detection with Rolling Model Retraining}\\
+    \vspace{0.5cm}
+    Final Project Report
+}
+\author{
+    Wai Yan Aung (st126118)\\
+    Muhammad Fahad Waqar (st125981)
+}
+\date{
+    Course: Data Engineering and MLOps\\
+    Asian Institute of Technology\\
+    2026
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+This final report presents the completed implementation of a real-time log anomaly detection and rolling model retraining pipeline using AWS services and scikit-learn. The system ingests synthetic application logs from an EC2 producer into Amazon Kinesis Data Streams, processes the stream using AWS Lambda, and stores both raw events and one-minute curated feature windows in Amazon S3. The machine learning lifecycle is implemented on EC2, where scheduled scripts train anomaly detection models, compare alternative unsupervised models, maintain model metadata, compute drift baselines, and run periodic inference over curated feature windows.
+
+The final architecture differs from the original pure-Lambda ML plan because scikit-learn dependencies such as \texttt{numpy}, \texttt{scipy}, \texttt{joblib}, and \texttt{scikit-learn} exceeded practical AWS Lambda deployment package and layer limits. As a result, Lambda is used where it is strongest: event-driven ingestion and feature engineering. EC2 is used for model training and inference, where dependency management, long-running execution, and scheduled jobs are more reliable. This produces a hybrid event-driven and scheduled MLOps architecture.
+
+The completed system includes real-time ingestion, raw and curated S3 storage, rolling seven-day model retraining, model versioning through \texttt{latest.json}, baseline statistics for drift detection, multi-model comparison, anomaly output generation, drift output generation, S3 status artifacts, cron-based scheduling, and CloudWatch operational monitoring.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+\chapter{Introduction}
+
+\section{Background}
+Modern cloud applications produce continuous streams of operational logs that contain important signals about availability, latency, traffic volume, and failure modes. These logs are useful only when they can be processed quickly and converted into actionable operational insights. Traditional manual log inspection is not sufficient for high-velocity systems, especially when anomalies such as traffic spikes, latency increases, and error bursts occur suddenly.
+
+This project implements a practical real-time data engineering and MLOps pipeline for detecting abnormal log behaviour. The system uses streaming ingestion, serverless feature engineering, S3-based storage, EC2-based machine learning, model versioning, scheduled retraining, anomaly scoring, drift detection, and dashboard-based observability.
+
+\section{Problem Statement}
+The project addresses the problem of building a complete and reproducible log anomaly detection lifecycle using cloud-native components. The system must ingest logs in near real time, transform raw logs into meaningful feature windows, train an unsupervised anomaly detection model without labelled data, compare candidate models, detect anomalies and drift, persist model artifacts, and expose operational evidence for monitoring and demonstration.
+
+\section{Objectives}
+The main objectives are:
+\begin{itemize}[leftmargin=1.2cm]
+    \item Implement a real-time log ingestion pipeline using EC2, Amazon Kinesis Data Streams, AWS Lambda, and Amazon S3.
+    \item Generate one-minute curated feature windows from streaming log records.
+    \item Train an unsupervised anomaly detection model using recent curated data.
+    \item Compare multiple unsupervised anomaly detection models for reporting and justification.
+    \item Maintain model artifacts and metadata in S3, including \texttt{latest.json} and \texttt{baseline.json}.
+    \item Run EC2-based inference to detect anomalies and drift from curated feature windows.
+    \item Use cron scheduling to support rolling retraining and periodic inference.
+    \item Create operational observability using CloudWatch metrics and S3 status artifacts.
+\end{itemize}
+
+\section{Scope}
+The final implementation focuses on a working end-to-end MLOps system rather than a purely theoretical model. The data source is a synthetic log producer deployed on EC2. The ingestion and feature generation path is event-driven through Kinesis and Lambda. The machine learning path is scheduled on EC2 because the ML dependency stack is too large and operationally inconvenient for Lambda deployment in the lab environment.
+
+\chapter{Literature Review}
+
+\section{Log Anomaly Detection}
+Log anomaly detection identifies unusual operational behaviour from application or infrastructure logs. In the absence of labelled anomaly data, unsupervised methods are commonly used. These approaches learn patterns of normal behaviour and flag observations that differ significantly from the learned distribution.
+
+Isolation Forest is a tree-based unsupervised anomaly detection algorithm that isolates anomalies by randomly partitioning feature space. Anomalies tend to require fewer splits to isolate, making the method efficient for tabular operational data. This makes Isolation Forest suitable for one-minute aggregated log features.
+
+\section{Streaming Feature Engineering}
+Streaming systems commonly aggregate raw events into fixed time windows to reduce noise and produce stable ML features. In this project, the stream processor Lambda groups logs into one-minute windows and computes behavioural features such as request count, error rates, latency, and unique IP count. This transforms raw events into tabular rows suitable for unsupervised learning.
+
+\section{MLOps and Drift Detection}
+MLOps extends model development into repeatable training, versioning, deployment, monitoring, and retraining. A key production concern is drift, where the current input distribution differs from the training baseline. This project implements drift detection using baseline statistics saved during training and z-score comparisons during inference.
+
+\section{Model Comparison}
+Because labelled anomaly data is unavailable, this project compares candidate unsupervised models using operational criteria such as anomaly rate, score distribution, training practicality, and suitability for tabular feature windows. Isolation Forest is selected as the production model because it is scalable, robust for tabular data, and practical for EC2-based scheduled training.
+
+\chapter{Methodology and Final Architecture}
+
+\section{Final System Overview}
+The final system is a hybrid event-driven and scheduled MLOps architecture. Real-time ingestion and feature engineering are event-driven using Kinesis and Lambda. Model training and inference are scheduled on EC2 using cron jobs. S3 acts as the central storage layer for raw logs, curated features, model artifacts, anomaly outputs, drift outputs, and status artifacts. This separation of concerns makes the design easier to operate: the low-latency streaming path is handled by managed AWS services, while the dependency-heavy machine learning path is handled by a controllable compute environment.
+
+From a data engineering perspective, the architecture follows a staged data-lake pattern. The \texttt{raw/} layer preserves immutable event data for audit and replay, while the \texttt{curated/} layer contains normalized analytical feature rows. From an MLOps perspective, the \texttt{models/} prefix acts as a lightweight model registry, \texttt{latest.json} acts as the deployment pointer, and \texttt{baseline.json} stores the reference distribution used for drift monitoring. This keeps model artifacts, model metadata, and operational outputs reproducible.
+
+\begin{lstlisting}
+FINAL HYBRID ARCHITECTURE
+=========================
+
+        Event-driven streaming path
+        ---------------------------
+        +--------------+
+        | EC2 Producer |
+        +------+-------+
+               |
+               v
+        +------+----------------+
+        | Kinesis Data Stream   |
+        +------+----------------+
+               |
+               v
+        +------+----------------+
+        | Stream Processor      |
+        | Lambda                |
+        +------+----------------+
+               |
+       +-------+--------+
+       |                |
+       v                v
+  +----+----+      +----+-------+
+  | S3 raw/ |      | S3 curated/|
+  +---------+      +------------+
+
+        Scheduled ML path
+        -----------------
+  +------------+       +---------------------+
+  | S3 curated/| ----> | EC2 Training Script |
+  +------------+       +----------+----------+
+                                |
+                                v
+                   +------------+-------------+
+                   | S3 models/               |
+                   | - versioned .joblib      |
+                   | - latest.json            |
+                   | - baseline.json          |
+                   | - model_comparison.json  |
+                   +------------+-------------+
+
+  +------------+       +---------------------+
+  | S3 curated/| ----> | EC2 Inference Script|
+  +------------+       +----------+----------+
+                                |
+                 +--------------+--------------+
+                 |                             |
+                 v                             v
+          +------+-------+              +------+------+
+          | anomalies/   |              | drift/      |
+          +--------------+              +-------------+
+
+        Observability and state
+        -----------------------
+  EC2 scripts -> CloudWatch MLOpsProject metrics
+  EC2 scripts -> S3 status/
+  Inference   -> S3 inference_state/
+\end{lstlisting}
+
+The diagram above shows that the system is not purely serverless and not purely batch-oriented. It combines event-driven stream processing with scheduled ML jobs. This is an intentional design choice based on the operational properties of the components: Kinesis and Lambda are suitable for high-frequency event ingestion, while EC2 is more suitable for installing and running scientific Python dependencies used by scikit-learn.
+
+\begin{longtable}{p{0.18\textwidth} p{0.25\textwidth} p{0.47\textwidth}}
+\toprule
+\textbf{Layer} & \textbf{Component} & \textbf{Responsibility} \\
+\midrule
+Ingestion & EC2 Producer & Generates synthetic structured log records and sends them to Kinesis. \\
+Streaming & Amazon Kinesis Data Streams & Buffers and delivers log records to the stream processor. \\
+Feature Engineering & AWS Lambda & Validates records, groups events into one-minute windows, writes raw and curated S3 data. \\
+Storage & Amazon S3 & Stores raw logs, curated features, model artifacts, anomalies, drift outputs, and status files. \\
+Training & EC2 \texttt{train\_model\_ec2.py} & Reads curated data, trains models, compares models, writes latest model and baseline. \\
+Inference & EC2 \texttt{run\_inference.py} & Reads new curated windows, loads latest model, detects anomalies and drift. \\
+Scheduling & Cron on EC2 & Runs training and inference periodically. \\
+Monitoring & CloudWatch and S3 status JSON & Tracks service metrics, training runs, inference runs, anomalies, and drift events. \\
+\bottomrule
+\end{longtable}
+
+\section{Data Source and Log Simulation}
+The producer is a Python script deployed on EC2. It supports normal traffic, traffic spikes, latency spikes, and error bursts. For testing, a week of synthetic data was generated using different scenarios across days, such as normal behaviour on Monday, traffic spike on Tuesday, latency spike on Thursday, and error burst on Saturday. The producer can also simulate timestamps so that historical windows are created quickly for model training and evaluation.
+
+This synthetic workload provides a controlled experimental environment. Normal traffic provides baseline behaviour, while injected scenarios provide observable deviations that can be used to validate the feature engineering, anomaly detection, and drift monitoring layers. Although synthetic data does not fully represent production complexity, it makes the pipeline reproducible and allows clear demonstration of MLOps behaviour.
+
+\section{Stream Processing and S3 Storage}
+The stream processor Lambda consumes Kinesis records, validates log schema, writes raw log records to the \texttt{raw/} S3 prefix, and computes curated one-minute feature windows under \texttt{curated/}. This means EC2 training and inference do not perform batching themselves; they operate on the already prepared curated feature windows.
+
+The stream processor is responsible for enforcing the data contract between ingestion and machine learning. Raw events are validated before aggregation. Invalid or malformed records are rejected so that downstream ML scripts operate on clean feature rows. The one-minute window design is a tumbling-window aggregation strategy: each feature row summarizes operational behaviour for a non-overlapping minute. This reduces event-level noise and creates a stable tabular representation for model training.
+
+\begin{lstlisting}
+STREAM PROCESSOR RESPONSIBILITIES
+=================================
+
+Kinesis record batch
+  -> decode base64 payload
+  -> parse JSON
+  -> validate required fields
+  -> normalize status_code and latency_ms
+  -> group records by minute bucket
+  -> write raw event batch to S3 raw/
+  -> compute feature row per minute
+  -> write feature row to S3 curated/
+\end{lstlisting}
+
+\begin{longtable}{p{0.25\textwidth} p{0.65\textwidth}}
+\toprule
+\textbf{S3 Prefix} & \textbf{Purpose} \\
+\midrule
+\texttt{raw/} & Immutable raw logs from the stream processor. \\
+\texttt{curated/} & One-minute feature windows used for training and inference. \\
+\texttt{models/} & Versioned models, \texttt{latest.json}, \texttt{baseline.json}, and \texttt{model\_comparison.json}. \\
+\texttt{anomalies/} & Anomaly detection outputs and latest inference summary. \\
+\texttt{drift/} & Drift events generated from z-score checks against baseline statistics. \\
+\texttt{status/} & Latest training and inference status JSON files. \\
+\texttt{inference\_state/} & Processed-key tracking to avoid scoring the same curated files repeatedly. \\
+\texttt{layers/} & Legacy Lambda package and layer artifacts retained from earlier implementation attempts. \\
+\bottomrule
+\end{longtable}
+
+\section{Feature Engineering}
+The feature set is computed per one-minute window. These features capture traffic volume, error behaviour, latency, source diversity, and temporal context.
+
+The feature design intentionally uses operationally interpretable metrics. This is important for MLOps because model outputs must be explainable during a demo or incident review. For example, when a window is marked anomalous, the operator can inspect whether it was caused by high request volume, elevated server errors, unusual IP diversity, or latency degradation. The selected features also support drift monitoring because the same features can be compared against training-time baselines.
+
+\begin{longtable}{p{0.25\textwidth} p{0.35\textwidth} p{0.30\textwidth}}
+\toprule
+\textbf{Feature} & \textbf{Description} & \textbf{Reason} \\
+\midrule
+\texttt{request\_count} & Number of requests in the one-minute window. & Detects traffic spikes and drops. \\
+\texttt{error\_rate\_4xx} & Fraction of 4xx client errors. & Captures abnormal client-side failure behaviour. \\
+\texttt{error\_rate\_5xx} & Fraction of 5xx server errors. & Captures service-side instability. \\
+\texttt{avg\_latency\_ms} & Average latency in milliseconds. & Detects performance degradation. \\
+\texttt{unique\_ip\_count} & Number of unique IP addresses. & Captures source diversity and unusual access patterns. \\
+\texttt{hour\_of\_day} & Hour extracted from window timestamp. & Adds temporal context. \\
+\texttt{day\_of\_week} & Day extracted from window timestamp. & Adds weekly seasonality context. \\
+\bottomrule
+\end{longtable}
+
+\section{Why the Architecture Changed}
+The initial plan placed both training and inference in Lambda. During implementation, this approach encountered dependency packaging issues. The scikit-learn stack requires \texttt{joblib}, \texttt{numpy}, \texttt{scipy}, and \texttt{scikit-learn}. These packages exceeded practical Lambda package and layer limits in the lab environment and caused import errors such as missing \texttt{joblib}. Even when a slim zip was built, direct upload size and layer structure constraints made the approach fragile.
+
+The final architecture therefore moved ML training and inference to EC2. This change improves reliability, dependency management, and reproducibility while preserving the core data engineering design. Lambda remains in the event-driven path for ingestion and feature engineering, where it is well suited. EC2 handles the scheduled ML workload where larger packages and longer execution time are acceptable.
+
+This change is a practical architectural trade-off rather than a reduction in system capability. The final design still supports real-time ingestion, rolling retraining, anomaly detection, drift detection, model versioning, and monitoring. The difference is that the ML compute plane is separated from the stream-processing plane. This is common in production systems where online ingestion and offline model lifecycle tasks have different runtime and dependency requirements.
+
+\section{Training Pipeline}
+The EC2 training script reads curated feature windows from S3 using a rolling lookback period, defaulting to seven days. It trains the selected production model, writes a timestamped joblib model artifact, updates \texttt{latest.json}, and writes \texttt{baseline.json} for drift detection. The production model is Isolation Forest.
+
+The training script acts as the model lifecycle manager. It performs data loading, feature matrix construction, model fitting, model serialization, metadata publication, baseline generation, and optional multi-model comparison. The rolling lookback window implements adaptive learning: the model is retrained from recent operational behaviour rather than from a static historical dataset. This helps reduce stale-model risk when traffic patterns evolve.
+
+Training outputs include:
+\begin{itemize}[leftmargin=1.2cm]
+    \item \texttt{models/isolation\_forest\_<timestamp>.joblib}: versioned production model artifact.
+    \item \texttt{models/latest.json}: pointer to the current production model and feature columns.
+    \item \texttt{models/baseline.json}: baseline statistics for drift-monitored features.
+    \item \texttt{models/model\_comparison.json}: multi-model comparison output.
+    \item \texttt{status/training\_latest.json}: latest EC2 training job status for operational evidence.
+\end{itemize}
+
+\begin{lstlisting}
+TRAINING SCRIPT FLOW
+====================
+
+S3 curated/
+  -> list recent feature windows
+  -> filter by LOOKBACK_DAYS
+  -> build feature matrix X
+  -> train selected production model
+  -> optionally train comparison models
+  -> save versioned joblib model
+  -> update models/latest.json
+  -> update models/baseline.json
+  -> update models/model_comparison.json
+  -> publish CloudWatch metrics
+  -> write status/training_latest.json
+\end{lstlisting}
+
+\section{Model Selection and Comparison}
+The production model is Isolation Forest. The project also compares Local Outlier Factor and SGD One-Class SVM as alternative unsupervised anomaly detection models. Since labelled ground truth is not available, the comparison uses anomaly rate and decision score distributions rather than supervised accuracy metrics.
+
+The comparison is included to satisfy the model evaluation requirement while respecting the unsupervised nature of the dataset. Without labelled anomalies, metrics such as precision, recall, and F1-score cannot be computed honestly. Instead, the project compares models using proxy operational indicators: number of windows scored, anomaly count, anomaly rate, score minimum, score mean, and score maximum. These metrics help determine whether a model is overly sensitive, too conservative, or computationally practical.
+
+Isolation Forest was selected as the production model because it provides a good balance between detection capability, training speed, memory usage, and interpretability. Local Outlier Factor provides a density-based comparison, while SGD One-Class SVM provides a scalable one-class linear baseline.
+
+\begin{longtable}{p{0.25\textwidth} p{0.25\textwidth} p{0.40\textwidth}}
+\toprule
+\textbf{Model} & \textbf{Role} & \textbf{Rationale} \\
+\midrule
+Isolation Forest & Production model & Efficient, scalable, and suitable for tabular unsupervised anomaly detection. \\
+Local Outlier Factor & Comparison model & Density-based method useful for contrasting detection behaviour. \\
+SGD One-Class SVM & Comparison model & Linear scalable one-class method suitable for resource-limited EC2 comparison. \\
+Classic One-Class SVM & Supported but not primary & Can be slow for larger datasets, so not used as the default comparison model. \\
+\bottomrule
+\end{longtable}
+
+\section{Inference Pipeline}
+The EC2 inference script loads \texttt{models/latest.json}, downloads the current model, reads new curated feature windows, scores each window, and writes anomaly records for windows predicted as anomalies. The script maintains \texttt{inference\_state/last\_processed\_keys.json} so that scheduled runs only process new curated files. If reprocessing is required after a model or logic update, the state file can be removed.
+
+Inference outputs include anomaly JSON files under \texttt{anomalies/}, a latest inference summary, drift JSON files under \texttt{drift/}, and \texttt{status/inference\_latest.json} for dashboard and demo evidence.
+
+\begin{lstlisting}
+INFERENCE SCRIPT FLOW
+=====================
+
+models/latest.json
+  -> find current production model
+  -> download .joblib model
+
+models/baseline.json
+  -> load baseline feature statistics
+
+S3 curated/
+  -> list new feature windows
+  -> skip previously processed keys
+  -> build feature vector
+  -> model.predict(X)
+  -> write anomaly record if prediction = -1
+  -> compute drift z-scores
+  -> write drift record if threshold exceeded
+  -> update inference_state/
+  -> publish CloudWatch metrics
+  -> write status/inference_latest.json
+\end{lstlisting}
+
+This inference design provides idempotence through the processed-key state file. Scheduled inference can run repeatedly without duplicating old results. When a new model or new inference logic must be applied to all historical curated windows, the state file can be deleted to trigger a full rescore.
+
+\section{Drift Detection}
+Drift detection was added as a required final project capability. The training script computes baseline statistics from the training data and saves them to \texttt{models/baseline.json}. The inference script loads this baseline and compares incoming curated window features using z-score drift checks. The monitored drift features are:
+
+\begin{itemize}[leftmargin=1.2cm]
+    \item \texttt{request\_count}
+    \item \texttt{avg\_latency\_ms}
+    \item \texttt{error\_rate\_5xx}
+\end{itemize}
+
+A drift event is raised when the absolute z-score exceeds the configured threshold of 3.0. This separates model anomaly detection from broader data distribution shift detection. Anomaly detection identifies unusual individual windows, while drift detection identifies feature values that deviate substantially from the training baseline.
+
+In MLOps terms, this creates a simple data-drift monitoring layer. The baseline represents the reference distribution learned during training. During inference, each new feature window is checked against that reference distribution. If the current feature value is statistically far from the baseline, the system writes a drift event. This is useful because a model can still produce anomaly scores while the input distribution is gradually changing. Drift events provide an operational signal that retraining or model review may be needed.
+
+\begin{lstlisting}
+DRIFT DETECTION LOGIC
+=====================
+
+For each monitored feature:
+
+  current_value = incoming feature value
+  mean          = training baseline mean
+  std           = training baseline standard deviation
+
+  z_score = abs(current_value - mean) / std
+
+  if z_score >= 3.0:
+      write drift event to S3 drift/
+
+Monitored features:
+  - request_count
+  - avg_latency_ms
+  - error_rate_5xx
+\end{lstlisting}
+
+\section{Scheduling and Operational Design}
+The final system is half event-driven and half scheduled. The ingestion path is event-driven because Kinesis triggers Lambda automatically as records arrive. The ML path is scheduled because EC2 cron jobs periodically run training and inference scripts.
+
+This makes the pipeline operationally realistic. The stream-processing layer reacts immediately to new log events, while the ML layer runs on a cadence. Inference can run every few minutes to provide near-real-time scoring, while training can run hourly or daily depending on cost and data volume. This avoids unnecessary retraining on every event and keeps the model lifecycle predictable.
+
+\begin{longtable}{p{0.30\textwidth} p{0.30\textwidth} p{0.30\textwidth}}
+\toprule
+\textbf{Job} & \textbf{Recommended Schedule} & \textbf{Purpose} \\
+\midrule
+\texttt{run\_inference.py} & Every 2 minutes & Score new curated files for anomalies and drift. \\
+\texttt{train\_model\_ec2.py} & Hourly or daily & Retrain the production model using rolling recent curated data. \\
+\bottomrule
+\end{longtable}
+
+\section{Observability and Dashboard}
+CloudWatch is used for operational monitoring. AWS service metrics monitor Kinesis and Lambda. EC2 scripts publish custom metrics under the \texttt{MLOpsProject} namespace when permitted by the lab role. The scripts also write S3 status files so that training and inference status remain auditable even if dashboard permissions are limited.
+
+The dashboard combines infrastructure observability and ML observability. Infrastructure observability includes Kinesis throughput and Lambda health. ML observability includes training success, training duration, training row count, inference success, files scored, anomaly count, and drift count. The S3 status files provide a persistent audit trail that complements CloudWatch metrics.
+
+\begin{lstlisting}
+OBSERVABILITY LAYERS
+====================
+
+CloudWatch AWS metrics:
+  - Kinesis IncomingRecords
+  - Kinesis IncomingBytes
+  - Lambda Invocations
+  - Lambda Errors
+  - Lambda Duration
+
+CloudWatch custom metrics:
+  - TrainingRunSucceeded
+  - TrainingRows
+  - TrainingDurationSeconds
+  - InferenceRunSucceeded
+  - InferenceFilesScored
+  - AnomaliesDetected
+  - DriftEventsDetected
+
+S3 operational status:
+  - status/training_latest.json
+  - status/inference_latest.json
+\end{lstlisting}
+
+\begin{longtable}{p{0.35\textwidth} p{0.55\textwidth}}
+\toprule
+\textbf{Metric or Artifact} & \textbf{Meaning} \\
+\midrule
+Kinesis IncomingRecords / IncomingBytes & Shows ingestion traffic volume. \\
+Lambda Invocations / Errors / Duration & Shows stream processor health. \\
+TrainingRunSucceeded / TrainingRows / TrainingDurationSeconds & Shows EC2 training status. \\
+InferenceRunSucceeded / InferenceFilesScored & Shows EC2 inference activity. \\
+AnomaliesDetected / DriftEventsDetected & Shows model output and drift activity. \\
+\texttt{status/training\_latest.json} & Latest persisted training status. \\
+\texttt{status/inference\_latest.json} & Latest persisted inference status. \\
+\bottomrule
+\end{longtable}
+
+\chapter{Implementation Results and Findings}
+
+\section{End-to-End Pipeline Status}
+The end-to-end pipeline was implemented and validated. The EC2 producer successfully sent structured logs to Kinesis. The stream processor Lambda consumed records, wrote raw logs, and produced curated one-minute windows. The EC2 training script loaded curated data, trained the Isolation Forest model, compared alternative models, wrote model artifacts, and produced drift baselines. The EC2 inference script loaded the latest model, scored curated windows, wrote anomaly outputs, detected drift, and updated inference summaries.
+
+\begin{longtable}{p{0.55\textwidth} p{0.25\textwidth}}
+\toprule
+\textbf{Capability} & \textbf{Status} \\
+\midrule
+EC2 producer sends synthetic logs & Working \\
+Kinesis receives records & Working \\
+Stream Lambda consumes records & Working \\
+\texttt{raw/} S3 logs are written & Working \\
+\texttt{curated/} one-minute windows are written & Working \\
+EC2 training reads curated data & Working \\
+Model artifact written to \texttt{models/} & Working \\
+\texttt{latest.json} and \texttt{baseline.json} written & Working \\
+Multi-model comparison output written & Working \\
+EC2 inference writes \texttt{anomalies/} & Working \\
+Drift detection writes \texttt{drift/} & Working \\
+CloudWatch dashboard and S3 status artifacts & Working \\
+\bottomrule
+\end{longtable}
+
+\section{Model Training Findings}
+The training script successfully trained the Isolation Forest model using curated one-minute windows. In a validated run, the script processed thousands of curated rows within the seven-day lookback window and wrote a versioned model artifact to S3. Model comparison was also executed across Isolation Forest, Local Outlier Factor, and SGD One-Class SVM. Isolation Forest remained the selected production model due to its balance of speed, stability, and suitability for unsupervised tabular anomaly detection.
+
+The training run demonstrates that the S3 curated layer is usable as a feature store for offline ML. It also demonstrates model registry behaviour through versioned artifacts and the \texttt{latest.json} pointer. The comparison output demonstrates that the project does not depend on only one algorithmic assumption; multiple unsupervised methods are evaluated under the same feature contract.
+
+\section{Inference Findings}
+Inference successfully loaded the latest model from S3 and wrote anomaly JSON outputs. Each anomaly output includes the source curated key, window start timestamp, feature values, prediction, score, model metadata, and drift information. This provides traceability from detected anomaly back to the feature window and model version used during scoring.
+
+An example anomaly showed a one-minute window with \texttt{request\_count} of 150, non-zero 4xx and 5xx error rates, normal average latency, and 150 unique IP addresses. The Isolation Forest prediction was -1, indicating an anomaly. The anomaly score was close to zero, meaning it was a borderline anomaly rather than an extreme outlier. This finding is consistent with synthetic high-volume traffic and high unique IP diversity.
+
+The anomaly record format is useful for incident review because it contains both model metadata and feature values. This means the operator can identify which model generated the prediction, which source curated window produced the event, and which features contributed to operational suspicion. This traceability is important in production MLOps systems because model outputs must be explainable and auditable.
+
+\section{Drift Detection Findings}
+Drift detection was implemented and validated by comparing incoming curated windows with baseline statistics saved during training. Drift events are written separately from anomaly outputs, allowing the system to distinguish between isolated abnormal windows and broader statistical distribution shifts. This strengthens the MLOps aspect of the project because the system now monitors not only model predictions but also changes in feature distributions over time.
+
+The drift mechanism is intentionally simple and interpretable. Rather than using a complex black-box drift detector, the system reports feature-level z-scores. This allows drift events to be explained directly: for example, request volume may be far above the training mean, average latency may have shifted upward, or server error rate may have increased. This is suitable for a data engineering and MLOps project because it connects model monitoring to operational features that engineers understand.
+
+\section{Observability Findings}
+The CloudWatch dashboard provides visibility into the streaming and ML parts of the system. Kinesis and Lambda widgets monitor ingestion and feature engineering health. Custom EC2 training and inference metrics show training runs, inference runs, row counts, files scored, anomaly counts, drift counts, and execution durations. S3 status files provide persistent operational evidence for the latest training and inference jobs.
+
+\section{Limitations}
+\begin{itemize}[leftmargin=1.2cm]
+    \item The logs are synthetic rather than collected from a real production application.
+    \item No labelled anomaly ground truth is available, so model comparison uses unsupervised operational metrics rather than precision and recall.
+    \item The current feature set is window-based and does not include sequence-level log templates or message embeddings.
+    \item The EC2 inference process is scheduled rather than fully event-triggered, creating a small delay between feature creation and scoring.
+    \item Synthetic IP generation can create high \texttt{unique\_ip\_count} values, which may increase anomaly sensitivity.
+\end{itemize}
+
+\chapter{Demonstration Plan}
+The final demonstration should show the pipeline as a working lifecycle rather than isolated scripts.
+
+\begin{enumerate}[leftmargin=1.2cm]
+    \item Run or show the EC2 producer generating synthetic logs and sending records to Kinesis.
+    \item Show Kinesis metrics indicating incoming records.
+    \item Show the stream processor Lambda metrics and S3 \texttt{raw/} and \texttt{curated/} prefixes.
+    \item Run the EC2 training script and show model artifact, \texttt{latest.json}, \texttt{baseline.json}, and \texttt{model\_comparison.json} in S3.
+    \item Run the EC2 inference script and show anomaly outputs, drift outputs, and latest inference summary in S3.
+    \item Show the CloudWatch dashboard containing Kinesis, Lambda, EC2 training, EC2 inference, anomaly, and drift metrics.
+    \item Show plots for latency, error rate, request count, anomaly markers, drift events, and model comparison.
+\end{enumerate}
+
+\chapter{Conclusion}
+The project successfully implements a complete real-time log anomaly detection pipeline with rolling retraining and drift monitoring. The final architecture uses event-driven AWS services for ingestion and feature engineering, and EC2-based scheduled scripts for scikit-learn training and inference. This hybrid design was selected after practical Lambda packaging constraints made the original pure-Lambda ML deployment unreliable.
+
+The implemented system demonstrates the core principles of data engineering and MLOps: streaming ingestion, feature engineering, data lake storage, model training, model versioning, model comparison, inference, drift detection, scheduling, monitoring, and reproducible artifacts. The final result is a practical, demonstrable architecture suitable for the course project and presentation.
+
+\chapter*{References}
+\addcontentsline{toc}{chapter}{References}
+\begin{itemize}[leftmargin=1.2cm]
+    \item Liu, F. T., Ting, K. M., and Zhou, Z. H. (2008). Isolation Forest. IEEE International Conference on Data Mining.
+    \item Sculley, D. et al. (2015). Hidden Technical Debt in Machine Learning Systems. Advances in Neural Information Processing Systems.
+    \item Amazon Web Services. Amazon Kinesis Data Streams Developer Guide.
+    \item Amazon Web Services. AWS Lambda Developer Guide.
+    \item Amazon Web Services. Amazon CloudWatch User Guide.
+    \item Scikit-learn Developers. scikit-learn User Guide: Outlier and Novelty Detection.
+\end{itemize}
+
+\appendix
+\chapter{Implementation Evidence Checklist}
+\begin{itemize}[leftmargin=1.2cm]
+    \item S3 \texttt{raw/} prefix showing raw log files.
+    \item S3 \texttt{curated/} prefix showing one-minute feature windows.
+    \item S3 \texttt{models/} prefix showing \texttt{latest.json}, \texttt{baseline.json}, \texttt{model\_comparison.json}, and versioned joblib model.
+    \item S3 \texttt{anomalies/} prefix showing anomaly JSON outputs and latest inference summary.
+    \item S3 \texttt{drift/} prefix showing drift JSON outputs.
+    \item S3 \texttt{status/} prefix showing \texttt{training\_latest.json} and \texttt{inference\_latest.json}.
+    \item EC2 terminal output showing training completed successfully.
+    \item EC2 terminal output showing inference completed successfully.
+    \item CloudWatch dashboard showing Kinesis, Lambda, training, inference, anomaly, and drift metrics.
+    \item Generated plots for request count, latency, error rate, anomalies, drift, and model comparison.
+\end{itemize}
+
+\end{document}
