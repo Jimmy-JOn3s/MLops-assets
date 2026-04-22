@@ -90,6 +90,13 @@ terraform/
   terraform.tfvars.example
   .terraform.lock.hcl
     Terraform for CloudWatch dashboard, SNS notifications, and pipeline alarms.
+
+docs/
+  diagrams/
+    Architecture and workflow diagrams.
+
+  screenshots/
+    Important dashboard and AWS evidence screenshots for project review.
 ```
 
 ## Main AWS Resources
@@ -118,7 +125,7 @@ Inference writes:
 - `status/inference_latest.json`
 - `inference_state/last_processed_keys.json`
 
-## Design Diagrams
+## Design Diagrams and Dashboard Evidence
 
 The repository includes architecture and workflow diagrams under `docs/diagrams/`:
 
@@ -135,8 +142,38 @@ docs/diagrams/
   well_architected_framework.png
 ```
 
-Dashboard screenshots, report screenshots, generated PDFs, and presentation files are intentionally not tracked because they are evidence artifacts rather than source code.
+The repository also includes selected dashboard and AWS evidence screenshots under `docs/screenshots/`:
+
+```text
+docs/screenshots/
+  cloudwatch_dashboard.png
+  streamlit_overview.png
+  streamlit_model_comparison.png
+  streamlit_experiment_comparison.png
+  streamlit_ml_plots.png
+  grafana_prometheus_ec2.png
+  cron_schedule.png
+  s3_data_lake.png
+  s3_model_registry.png
+  lambda_processor_evidence.png
+```
+
+These screenshots are included because the project requirement asks for source code, data pipeline, model training, and deployment evidence. They show the implemented pipeline, deployed dashboards, S3 evidence layers, Lambda processing, cron scheduling, and EC2 infrastructure monitoring.
+
+## Dashboard Hosting Note
+
+The Streamlit ML dashboard and Grafana + Prometheus dashboard are hosted on the model-training EC2 instance in AWS Learner Lab.
+
+Learner Lab sessions are temporary. When the lab session stops or reaches its runtime limit, the EC2 instances stop and the public dashboard URLs stop responding until the lab is restarted and the services are brought back up.
+
+Expected live dashboard services:
+
+- Streamlit ML dashboard: port `8501` on the model-training EC2 public IP.
+- Grafana dashboard: port `3000` on the model-training EC2 public IP.
+- Prometheus: port `9090` on the model-training EC2 public IP.
+
+Because of this Learner Lab limitation, the repository includes screenshots as persistent evidence even when the live EC2-hosted dashboards are offline.
 
 ## Notes
 
-Generated reports, slides, screenshots, zip files, Terraform state, and real `terraform.tfvars` are ignored by Git. The repo tracks source code, shell scripts, Terraform configuration, this README, and selected architecture/workflow diagrams.
+Generated reports, slides, zip files, Terraform state, and real `terraform.tfvars` are ignored by Git. The repo tracks source code, shell scripts, Terraform configuration, this README, selected architecture/workflow diagrams, and selected dashboard/evidence screenshots.
