@@ -3,6 +3,22 @@ MLOps Presentation.mov
 *.xlsx
 *.docx
 *.pdf
+*.pptx
+*.png
+*.jpg
+*.jpeg
+*.tex
+*.md
+*.aux
+*.log
+*.out
+*.toc
+
+# Report and presentation artifacts
+report/
+slides/
+diagrams/
+ec2/s3-send
 
 .DS_Store
 __pycache__/
@@ -12,4 +28,6 @@ __pycache__/
 .terraform/
 *.tfstate
 *.tfstate.*
+*.tfvars
+!*.tfvars.example
 tfplan

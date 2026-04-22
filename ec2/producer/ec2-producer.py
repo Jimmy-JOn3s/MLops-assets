@@ -317,13 +317,14 @@ def synthetic_stream(
     scenario: str,
     start_time: Optional[str],
     time_step_seconds: float,
+    max_records: Optional[int],
 ) -> Iterator[Dict[str, Any]]:
     if rate <= 0:
         raise ValueError("rate must be > 0")
     if time_step_seconds <= 0:
         raise ValueError("time_step_seconds must be > 0")
 
-    total_records = rate * duration_seconds
+    total_records = max_records if max_records is not None else rate * duration_seconds
     interval = 1.0 / rate
     simulated_start = None
     if start_time:
@@ -432,6 +433,7 @@ def dataset_stream(
     dataset_format: str,
     replay_rate: int,
     loop: bool,
+    max_records: Optional[int],
     timestamp_col: Optional[str],
     endpoint_col: Optional[str],
     status_col: Optional[str],
@@ -444,6 +446,7 @@ def dataset_stream(
         raise ValueError("replay_rate must be > 0")
 
     interval = 1.0 / replay_rate
+    emitted_records = 0
 
     def get_iterable() -> Iterable[Dict[str, Any]]:
         if dataset_format == "csv":
@@ -469,6 +472,9 @@ def dataset_stream(
                 service_col=service_col,
                 default_service=default_service,
             )
+            emitted_records += 1
+            if max_records is not None and emitted_records >= max_records:
+                return
             elapsed = time.perf_counter() - start
             time.sleep(max(0.0, interval - elapsed))
 
@@ -580,6 +586,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dataset-format", choices=["csv", "jsonl", "json"], help="Dataset format")
     parser.add_argument("--replay-rate", type=int, default=5, help="Replay rate (records/sec)")
     parser.add_argument("--loop", action="store_true", help="Replay dataset in a loop")
+    parser.add_argument(
+        "--max-records",
+        type=int,
+        default=None,
+        help="Optional cap on emitted records for equal-size experiments.",
+    )
 
     # Column mapping
     parser.add_argument("--timestamp-col", type=str, default=None)
@@ -605,12 +617,14 @@ def main() -> int:
             scenario=args.scenario,
             start_time=args.start_time,
             time_step_seconds=args.time_step_seconds,
+            max_records=args.max_records,
         )
         print(
             f"[INFO] Starting synthetic producer | stream={args.stream_name} | "
             f"region={AWS_REGION} | scenario={args.scenario} | "
             f"rate={args.rate}/sec | duration={args.duration_seconds}s | "
-            f"start_time={args.start_time or 'now'} | time_step={args.time_step_seconds}s"
+            f"start_time={args.start_time or 'now'} | time_step={args.time_step_seconds}s | "
+            f"max_records={args.max_records or 'rate*duration'}"
         )
 
     else:
@@ -628,6 +642,7 @@ def main() -> int:
             dataset_format=args.dataset_format,
             replay_rate=args.replay_rate,
             loop=args.loop,
+            max_records=args.max_records,
             timestamp_col=args.timestamp_col,
             endpoint_col=args.endpoint_col,
             status_col=args.status_col,
@@ -639,7 +654,8 @@ def main() -> int:
         print(
             f"[INFO] Starting dataset replay | stream={args.stream_name} | "
             f"region={AWS_REGION} | dataset={dataset_path} | "
-            f"format={args.dataset_format} | replay_rate={args.replay_rate}/sec | loop={args.loop}"
+            f"format={args.dataset_format} | replay_rate={args.replay_rate}/sec | loop={args.loop} | "
+            f"max_records={args.max_records or 'all'}"
         )
 
     sent_total = 0

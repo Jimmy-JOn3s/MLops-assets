@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 import boto3
+import pandas as pd
 import streamlit as st
 
 
@@ -14,6 +15,7 @@ MODELS_PREFIX = os.environ.get("MODELS_PREFIX", "models/")
 ANOMALIES_PREFIX = os.environ.get("ANOMALIES_PREFIX", "anomalies/")
 PLOTS_PREFIX = os.environ.get("PLOTS_PREFIX", "plots/")
 STATUS_PREFIX = os.environ.get("STATUS_PREFIX", "status/")
+EXPERIMENTS_PREFIX = os.environ.get("EXPERIMENTS_PREFIX", "experiments/")
 
 s3 = boto3.client("s3", region_name=AWS_REGION)
 
@@ -101,6 +103,48 @@ def metric_value(payload: Optional[Dict[str, Any]], field: str, default: Any = "
     return payload.get(field, default)
 
 
+def experiment_summary(name: str) -> Optional[Dict[str, Any]]:
+    return read_json(f"{EXPERIMENTS_PREFIX}{name}/summary.json")
+
+
+def experiment_model_comparison() -> Optional[Dict[str, Any]]:
+    return read_json(f"{EXPERIMENTS_PREFIX}model_comparison_by_dataset.json")
+
+
+def synthetic_label_metrics() -> Optional[Dict[str, Any]]:
+    return read_json(f"{EXPERIMENTS_PREFIX}synthetic/label_metrics.json")
+
+
+def experiment_metrics(payload: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    if not payload:
+        return {
+            "input_records": 0,
+            "windows_scored": 0,
+            "anomalies": 0,
+            "drift_events": 0,
+            "anomaly_rate": 0.0,
+            "drift_rate": 0.0,
+            "model_type": "NA",
+            "mode": "NA",
+        }
+    key_metrics = payload.get("key_metrics", {})
+    input_records = int(payload.get("input_records", 0) or 0)
+    windows_scored = int(key_metrics.get("files_scored", 0) or 0)
+    anomalies = int(key_metrics.get("anomalies", 0) or 0)
+    drift_events = int(key_metrics.get("drift_events", 0) or 0)
+    denominator = windows_scored or input_records or 1
+    return {
+        "input_records": input_records,
+        "windows_scored": windows_scored,
+        "anomalies": anomalies,
+        "drift_events": drift_events,
+        "anomaly_rate": anomalies / denominator,
+        "drift_rate": drift_events / denominator,
+        "model_type": key_metrics.get("model_type", "NA"),
+        "mode": payload.get("mode", "NA"),
+    }
+
+
 def show_json(label: str, payload: Optional[Dict[str, Any]]) -> None:
     with st.expander(label, expanded=False):
         st.json(payload or {"status": "not_found"})
@@ -138,9 +182,10 @@ def main() -> None:
     c7.metric("Drift Events", metric_value(inference_summary, "drift_events", 0))
     c8.metric("Lookback Days", metric_value(latest_model, "trained_on_days", 0))
 
-    overview_tab, models_tab, plots_tab, evidence_tab = st.tabs([
+    overview_tab, models_tab, experiments_tab, plots_tab, evidence_tab = st.tabs([
         "Overview",
         "Model Training Results",
+        "Experiment Comparison",
         "ML Plots",
         "S3 Evidence",
     ])
@@ -195,6 +240,134 @@ def main() -> None:
         else:
             st.warning("models/model_comparison.json not found. Run training with --train-all-models.")
 
+    with experiments_tab:
+        st.subheader("Controlled Synthetic vs NASA Real-World Replay")
+        synthetic = experiment_summary("synthetic")
+        nasa = experiment_summary("nasa")
+        synthetic_metrics = experiment_metrics(synthetic)
+        nasa_metrics = experiment_metrics(nasa)
+
+        left, right = st.columns(2)
+        with left:
+            st.markdown("### Synthetic Controlled")
+            s1, s2, s3 = st.columns(3)
+            s1.metric("Input Records", synthetic_metrics["input_records"])
+            s2.metric("Windows Scored", synthetic_metrics["windows_scored"])
+            s3.metric("Anomalies", synthetic_metrics["anomalies"])
+            s4, s5, s6 = st.columns(3)
+            s4.metric("Drift Events", synthetic_metrics["drift_events"])
+            s5.metric("Anomaly Rate", f"{synthetic_metrics['anomaly_rate']:.2%}")
+            s6.metric("Mode", synthetic_metrics["mode"])
+
+        with right:
+            st.markdown("### NASA Replay")
+            n1, n2, n3 = st.columns(3)
+            n1.metric("Input Records", nasa_metrics["input_records"])
+            n2.metric("Windows Scored", nasa_metrics["windows_scored"])
+            n3.metric("Anomalies", nasa_metrics["anomalies"])
+            n4, n5, n6 = st.columns(3)
+            n4.metric("Drift Events", nasa_metrics["drift_events"])
+            n5.metric("Anomaly Rate", f"{nasa_metrics['anomaly_rate']:.2%}")
+            n6.metric("Mode", nasa_metrics["mode"])
+
+        rows = [
+            {
+                "dataset": "Synthetic controlled",
+                "records": synthetic_metrics["input_records"],
+                "windows_scored": synthetic_metrics["windows_scored"],
+                "anomalies": synthetic_metrics["anomalies"],
+                "drift_events": synthetic_metrics["drift_events"],
+                "anomaly_rate": synthetic_metrics["anomaly_rate"],
+                "drift_rate": synthetic_metrics["drift_rate"],
+                "purpose": "Known injected traffic, latency, and error scenarios",
+            },
+            {
+                "dataset": "NASA HTTP replay",
+                "records": nasa_metrics["input_records"],
+                "windows_scored": nasa_metrics["windows_scored"],
+                "anomalies": nasa_metrics["anomalies"],
+                "drift_events": nasa_metrics["drift_events"],
+                "anomaly_rate": nasa_metrics["anomaly_rate"],
+                "drift_rate": nasa_metrics["drift_rate"],
+                "purpose": "Uncontrolled real-world HTTP access-log distribution",
+            },
+        ]
+        df = pd.DataFrame(rows)
+        st.dataframe(df, use_container_width=True)
+
+        chart_df = df.set_index("dataset")[["anomalies", "drift_events"]]
+        st.bar_chart(chart_df)
+
+        rate_df = df.set_index("dataset")[["anomaly_rate", "drift_rate"]]
+        st.bar_chart(rate_df)
+
+        comparison_by_dataset = experiment_model_comparison()
+        if comparison_by_dataset and comparison_by_dataset.get("datasets"):
+            st.subheader("Isolation Forest vs LOF by Dataset")
+            model_rows = []
+            for dataset_name, dataset_payload in comparison_by_dataset["datasets"].items():
+                for model_name, values in dataset_payload.get("models", {}).items():
+                    model_rows.append({
+                        "dataset": dataset_payload.get("label", dataset_name),
+                        "model": model_name,
+                        "raw_records": dataset_payload.get("raw_records", 0),
+                        "feature_windows": dataset_payload.get("feature_windows", 0),
+                        "anomaly_count": values.get("anomaly_count", 0),
+                        "anomaly_rate": values.get("anomaly_rate", 0.0),
+                        "score_mean": values.get("score_mean", 0.0),
+                    })
+            model_df = pd.DataFrame(model_rows)
+            st.dataframe(model_df, use_container_width=True)
+            if not model_df.empty:
+                count_chart = model_df.pivot(index="dataset", columns="model", values="anomaly_count")
+                rate_chart = model_df.pivot(index="dataset", columns="model", values="anomaly_rate")
+                c_left, c_right = st.columns(2)
+                with c_left:
+                    st.caption("Anomaly count by model and dataset")
+                    st.bar_chart(count_chart)
+                with c_right:
+                    st.caption("Anomaly rate by model and dataset")
+                    st.bar_chart(rate_chart)
+        else:
+            st.info("Run evaluate_experiment_models.py to populate Isolation Forest vs LOF results by dataset.")
+
+        label_metrics = synthetic_label_metrics()
+        if label_metrics and label_metrics.get("models"):
+            st.subheader("Synthetic Scenario-Label Evaluation")
+            st.caption(
+                "Scenario-derived labels: traffic spike, latency spike, and error burst days are treated as positive anomaly windows."
+            )
+            label_rows = []
+            for model_name, values in label_metrics["models"].items():
+                label_rows.append({
+                    "model": model_name,
+                    "precision": values.get("precision", 0.0),
+                    "recall": values.get("recall", 0.0),
+                    "f1_score": values.get("f1_score", 0.0),
+                    "accuracy": values.get("accuracy", 0.0),
+                    "tp": values.get("true_positive", 0),
+                    "fp": values.get("false_positive", 0),
+                    "tn": values.get("true_negative", 0),
+                    "fn": values.get("false_negative", 0),
+                    "predicted_anomalies": values.get("predicted_anomalies", 0),
+                })
+            label_df = pd.DataFrame(label_rows)
+            st.dataframe(label_df, use_container_width=True)
+            if not label_df.empty:
+                st.bar_chart(label_df.set_index("model")[["precision", "recall", "f1_score"]])
+            show_json("Synthetic label metrics JSON", label_metrics)
+        else:
+            st.info("Run evaluate_synthetic_labels.py to populate precision, recall, and F1 for synthetic labels.")
+
+        st.write(
+            "Interpretation: the synthetic experiment validates expected behaviour under known injected scenarios. "
+            "The NASA replay experiment tests whether the same pipeline can handle a real-world HTTP traffic distribution. "
+            "Different anomaly or drift rates are expected and are useful evidence of domain shift."
+        )
+
+        show_json("Synthetic experiment summary", synthetic)
+        show_json("NASA experiment summary", nasa)
+
     with plots_tab:
         st.subheader("Report-Ready ML Plots")
 
@@ -227,7 +400,7 @@ def main() -> None:
                 key for key in list_keys(PLOTS_PREFIX) if key.endswith(".png")
             ]
             if not plot_keys:
-                st.warning("No plots found. Run python3 generate_ml_plots.py.")
+                st.warning("No plots found. Run python3 ec2/training/generate_ml_plots.py from the repo root.")
             for key in plot_keys:
                 image = read_bytes(key)
                 if image:

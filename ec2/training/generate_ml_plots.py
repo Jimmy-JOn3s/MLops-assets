@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -21,6 +22,7 @@ DRIFT_PREFIX = os.environ.get("DRIFT_PREFIX", "drift/")
 MODELS_PREFIX = os.environ.get("MODELS_PREFIX", "models/")
 PLOTS_PREFIX = os.environ.get("PLOTS_PREFIX", "plots/")
 LOCAL_OUTPUT_DIR = Path(os.environ.get("PLOTS_OUTPUT_DIR", "mlops_plots"))
+S3_READ_WORKERS = int(os.environ.get("S3_READ_WORKERS", "32"))
 PLOT_WINDOWS = {
     "weekly": 7,
     "monthly": 30,
@@ -85,16 +87,23 @@ def save_json(key: str, payload: Dict[str, Any]) -> None:
 
 def load_curated_rows() -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
-    for key in list_json_keys(CURATED_PREFIX):
+    keys = list_json_keys(CURATED_PREFIX)
+
+    def load_one(key: str) -> Optional[Dict[str, Any]]:
         payload = read_json(key)
         if not payload or "window_start" not in payload:
-            continue
+            return None
         try:
             payload["_ts"] = parse_ts(payload["window_start"])
             payload["_key"] = key
-            rows.append(payload)
+            return payload
         except Exception:
-            continue
+            return None
+
+    with ThreadPoolExecutor(max_workers=S3_READ_WORKERS) as executor:
+        for payload in executor.map(load_one, keys):
+            if payload:
+                rows.append(payload)
     return dedupe_by_window(rows)
 
 
@@ -105,33 +114,45 @@ def filter_recent_rows(rows: List[Dict[str, Any]], lookback_days: int) -> List[D
 
 def load_anomalies() -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
-    for key in list_json_keys(ANOMALIES_PREFIX):
-        if key.endswith("latest_inference_summary.json"):
-            continue
+    keys = [key for key in list_json_keys(ANOMALIES_PREFIX) if not key.endswith("latest_inference_summary.json")]
+
+    def load_one(key: str) -> Optional[Dict[str, Any]]:
         payload = read_json(key)
         if not payload or "window_start" not in payload:
-            continue
+            return None
         try:
             payload["_ts"] = parse_ts(payload["window_start"])
             payload["_key"] = key
-            rows.append(payload)
+            return payload
         except Exception:
-            continue
+            return None
+
+    with ThreadPoolExecutor(max_workers=S3_READ_WORKERS) as executor:
+        for payload in executor.map(load_one, keys):
+            if payload:
+                rows.append(payload)
     return dedupe_by_window(rows)
 
 
 def load_drift_events() -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
-    for key in list_json_keys(DRIFT_PREFIX):
+    keys = list_json_keys(DRIFT_PREFIX)
+
+    def load_one(key: str) -> Optional[Dict[str, Any]]:
         payload = read_json(key)
         if not payload or "window_start" not in payload:
-            continue
+            return None
         try:
             payload["_ts"] = parse_ts(payload["window_start"])
             payload["_key"] = key
-            rows.append(payload)
+            return payload
         except Exception:
-            continue
+            return None
+
+    with ThreadPoolExecutor(max_workers=S3_READ_WORKERS) as executor:
+        for payload in executor.map(load_one, keys):
+            if payload:
+                rows.append(payload)
     return dedupe_by_window(rows)
 
 

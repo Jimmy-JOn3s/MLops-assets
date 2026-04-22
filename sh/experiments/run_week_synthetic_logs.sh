@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cd "$(dirname "$0")"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
 STREAM_NAME="${STREAM_NAME:-st126118-mlops-stream}"
 RATE="${RATE:-20}"
@@ -14,7 +15,7 @@ run_day() {
   local start_time="$3"
 
   echo "== ${label}: ${scenario} starting at ${start_time} =="
-  python3 ec2-producer.py \
+  python3 "${PROJECT_ROOT}/ec2/producer/ec2-producer.py" \
     --mode synthetic \
     --stream-name "${STREAM_NAME}" \
     --scenario "${scenario}" \

@@ -1,8 +1,9 @@
 import json
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-from typing import List, Dict, Any, Set, Tuple
+from typing import List, Dict, Any, Optional, Set, Tuple
 
 import boto3
 import joblib
@@ -18,6 +19,7 @@ DRIFT_Z_THRESHOLD = 3.0
 LOOKBACK_DAYS = int(os.environ.get("LOOKBACK_DAYS", "7"))
 METRIC_NAMESPACE = "MLOpsProject"
 STATUS_PREFIX = "status/"
+S3_READ_WORKERS = int(os.environ.get("S3_READ_WORKERS", "32"))
 
 s3 = boto3.client("s3", region_name=AWS_REGION)
 cloudwatch = boto3.client("cloudwatch", region_name=AWS_REGION)
@@ -179,26 +181,33 @@ def load_new_unique_rows(new_keys: List[str]) -> Tuple[List[Tuple[str, Dict[str,
     skipped_old = 0
     duplicate_windows = 0
 
-    for key in sorted(new_keys):
+    def load_one(key: str) -> Tuple[str, Optional[Dict[str, Any]], str]:
         try:
             row = read_json(key)
             window_start = row.get("window_start")
             if not window_start:
-                seen_keys.add(key)
-                continue
+                return key, None, "seen"
 
             if parse_ts(window_start) < cutoff:
-                skipped_old += 1
-                seen_keys.add(key)
-                continue
+                return key, None, "old"
 
-            if window_start in rows_by_window:
-                duplicate_windows += 1
-
-            rows_by_window[window_start] = (key, row)
-            seen_keys.add(key)
+            return key, row, "row"
         except Exception as exc:
             print(f"Failed loading {key}: {exc}")
+            return key, None, "failed"
+
+    with ThreadPoolExecutor(max_workers=S3_READ_WORKERS) as executor:
+        for key, row, status in executor.map(load_one, sorted(new_keys)):
+            if status in {"seen", "old", "row"}:
+                seen_keys.add(key)
+            if status == "old":
+                skipped_old += 1
+            if not row:
+                continue
+            window_start = row["window_start"]
+            if window_start in rows_by_window:
+                duplicate_windows += 1
+            rows_by_window[window_start] = (key, row)
 
     rows = sorted(rows_by_window.values(), key=lambda item: item[1]["window_start"])
     return rows, seen_keys, skipped_old, duplicate_windows

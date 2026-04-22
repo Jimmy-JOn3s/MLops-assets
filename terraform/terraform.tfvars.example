@@ -1,0 +1,19 @@
+aws_region                   = "us-east-1"
+project_name                 = "mlops-log-anomaly"
+training_ec2_name            = "st126118-ec2-train-model"
+training_security_group_name = "launch-wizard-25"
+lambda_function_name         = "mlops-processor-lambda"
+kinesis_stream_name          = "st126118-mlops-stream"
+custom_metric_namespace      = "MLOpsProject"
+
+# Replace 0.0.0.0/0 with your public IP /32 if possible.
+# Example: "203.0.113.10/32"
+streamlit_allowed_cidr = "0.0.0.0/0"
+
+alarm_emails = [
+  "st126118@ait.asia",
+  "st125981@ait.asia"
+]
+
+anomaly_alarm_threshold = 50
+drift_alarm_threshold   = 20

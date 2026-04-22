@@ -1,1 +1,0 @@
-aws s3 cp sklearn_layer.zip s3://st126118-mlops-project-bucket/layers/sklearn_layer.zip
